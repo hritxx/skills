@@ -6,6 +6,7 @@
   bench.py answer <data-dir>                      one fresh reader answers each quiz from each doc alone
   bench.py grade  <data-dir>                      the judge grades both answer sets blind (labels shuffled)
   bench.py report <data-dir>                      prints aggregate results as markdown
+  bench.py economics <data-dir> <session.jsonl>...  token cost of writing each doc and of the turns after it
 
 Both conditions run on a fork of the identical session with tools denied, so neither can look at today's
 disk: the handoff skill's "verify on disk" step is deliberately disabled, which understates it.
@@ -86,6 +87,12 @@ Reply with a JSON object only: {{"q1": {{"X": "correct", "Y": "unknown"}}, ...}}
 </candidate_Y>"""
 
 POINTS = {"correct": 1.0, "partial": 0.5, "unknown": 0.0, "wrong": 0.0}
+
+OK_PROMPT = "Reply with the single word OK."
+RESUME_FROM_HANDOFF_PROMPT = """You are taking over this work from the handoff doc below. Reply with the single word OK.
+
+{doc}"""
+USAGE_FIELDS = ("inputTokens", "cacheReadInputTokens", "cacheCreationInputTokens", "outputTokens", "costUSD")
 
 
 def project_slug(path):
@@ -243,6 +250,33 @@ def compact_summary(fork_file, source_file):
     return content
 
 
+def usage_delta(after, before):
+    """claude -p reports modelUsage per model, and on a resumed fork it is cumulative over the source session, so
+    a run's own usage is its modelUsage minus the one reported just before it (a `/context` fork makes no API call)."""
+    def totals(model_usage):
+        return {field: sum(usage.get(field, 0) for usage in (model_usage or {}).values()) for field in USAGE_FIELDS}
+    after_totals, before_totals = totals(after), totals(before)
+    delta = {field: round(after_totals[field] - before_totals[field], 8) for field in USAGE_FIELDS}
+    if any(value < 0 for value in delta.values()):
+        raise ValueError(f"usage went down between runs, so they are not one session's history: {delta}")
+    return delta
+
+
+def session_model(session_file):
+    """The model the main thread last answered with. Claude Code logs local replies as "<synthetic>", and older
+    transcripts keep subagent turns inline (isSidechain), often on a cheaper model; skip both."""
+    models = [(entry.get("message") or {}).get("model") for entry in session_entries(session_file)
+              if entry.get("type") == "assistant" and not entry.get("isSidechain")]
+    real_models = [model for model in models if isinstance(model, str) and model.startswith("claude-")]
+    if not real_models:
+        raise RuntimeError(f"no assistant model in {session_file}")
+    return real_models[-1]
+
+
+def context_tokens(usage):
+    return usage["inputTokens"] + usage["cacheReadInputTokens"] + usage["cacheCreationInputTokens"]
+
+
 def check_quiz(quiz):
     # Ids must be strings: the reader's JSON keys always are, so a numeric id could never be answered.
     fields = ("id", "category", "question", "answer")
@@ -323,6 +357,77 @@ def command_fork(data_dir, sessions):
                              "cost_usd": handoff_reply.get("total_cost_usd")}}
         (case / "fork.json").write_text(json.dumps(costs, indent=1))
         print(f"{source.stem}: compact {compact_seconds}s, handoff {handoff_seconds}s")
+
+
+def command_economics(data_dir, sessions):
+    """Per session, on the session's own model: one turn on the full context, then each doc written in a session
+    whose cache that turn warmed, as in a live session, then the first turn after each doc: its context is what
+    every later turn re-reads. Forks of one source do not share a cache prefix (measured 2026-12-08: a second fork
+    re-wrote all 184k tokens), so each condition gets its own fork and then continues it in place."""
+    workdir = data_dir / "cwd"
+    workdir.mkdir(parents=True, exist_ok=True)
+    project_dir = bench_project_dir(data_dir)
+    project_dir.mkdir(parents=True, exist_ok=True)
+    skill = HANDOFF_SKILL.read_text()
+    for source in map(Path, sessions):
+        case = data_dir / "cases" / source.stem
+        case.mkdir(parents=True, exist_ok=True)
+        if (case / "economics.json").exists():
+            print(f"{source.stem}: economics already measured")
+            continue
+        model_name = session_model(source)
+        model_args = ["--model", model_name, "--permission-mode", "dontAsk"]
+        fork_args = ["--resume", source.stem, "--fork-session"] + model_args
+        # Each paid run's usage is saved as it arrives, so a late failure does not discard the earlier runs.
+        usage_log = {}
+
+        def measured_run(step, prompt, extra_args):
+            reply, _ = run_claude(prompt, workdir, extra_args)
+            usage_log[step] = reply["modelUsage"]
+            (case / "economics.raw.json").write_text(json.dumps(usage_log, indent=1))
+            return reply
+
+        with sessions_removed_after(project_dir):
+            if source.resolve() != (project_dir / source.name).resolve():
+                shutil.copy(source, project_dir / source.name)
+            measured_run("baseline", "/context", fork_args)
+            handoff_cold = measured_run("handoff_cold", OK_PROMPT, fork_args)
+            handoff_warm = measured_run("handoff_warm", OK_PROMPT, ["--resume", handoff_cold["session_id"]] + model_args)
+            handoff = measured_run("handoff", HANDOFF_PROMPT.format(skill=skill),
+                                   ["--resume", handoff_warm["session_id"]] + model_args)
+            compact_cold = measured_run("compact_cold", OK_PROMPT, fork_args)
+            compact = measured_run("compact", "/compact", ["--resume", compact_cold["session_id"]] + model_args)
+            # Raises when /compact added no summary, which would otherwise be scored as a cheap compaction.
+            compact_summary(project_dir / f"{compact['session_id']}.jsonl", source)
+            measured_run("after_compact", OK_PROMPT, ["--resume", compact["session_id"]] + model_args)
+            measured_run("after_handoff", RESUME_FROM_HANDOFF_PROMPT.format(doc=handoff["result"]), model_args)
+        economics = {
+            "model": model_name,
+            "cold_turn": usage_delta(usage_log["handoff_cold"], usage_log["baseline"]),
+            "warm_turn": usage_delta(usage_log["handoff_warm"], usage_log["handoff_cold"]),
+            "handoff_write": usage_delta(usage_log["handoff"], usage_log["handoff_warm"]),
+            "compact_write": usage_delta(usage_log["compact"], usage_log["compact_cold"]),
+            "compact_resume_turn": usage_delta(usage_log["after_compact"], usage_log["compact"]),
+            "handoff_resume_turn": usage_delta(usage_log["after_handoff"], {}),
+        }
+        (case / "economics.json").write_text(json.dumps(economics, indent=1))
+        print(f"{source.stem}: economics measured")
+    print_economics(data_dir)
+
+
+def print_economics(data_dir):
+    measured = [(number, json.loads((case / "economics.json").read_text()))
+                for number, case in enumerate(cases(data_dir), 1) if (case / "economics.json").exists()]
+    if not measured:
+        return
+    print("\n| Session | Write: /compact | Write: handoff | First turn after /compact | First turn after handoff "
+          "| Next turn, not compacted | Same turn, cache expired |\n|---|---|---|---|---|---|---|")
+    for number, economics in measured:
+        cells = [f"${economics[step]['costUSD']:.2f} ({economics[step]['outputTokens']:,} out)"
+                 for step in ("compact_write", "handoff_write")]
+        cells += [f"${economics[step]['costUSD']:.2f} ({context_tokens(economics[step]):,} in context)"
+                  for step in ("compact_resume_turn", "handoff_resume_turn", "warm_turn", "cold_turn")]
+        print(f"| case {number} | " + " | ".join(cells) + " |")
 
 
 def cases(data_dir):
@@ -415,6 +520,7 @@ def command_report(data_dir):
             cells.append(f"{score:.1f}/{len(quiz)} ({wrong} wrong, {words} words, {fork[condition]['seconds']:.0f}s)")
         rows.append(f"| case {number} | " + " | ".join(cells) + " |")
     if not rows:
+        print_economics(data_dir)
         sys.exit("no graded cases to report")
     print("| Session | /compact summary | Handoff doc |\n|---|---|---|")
     print("\n".join(rows))
@@ -428,15 +534,20 @@ def command_report(data_dir):
     for category in CATEGORIES:
         scores = [categories.get((category, condition), []) for condition in CONDITIONS]
         print(f"| {category} | " + " | ".join(f"{sum(s) / len(s):.0%}" if s else "n/a" for s in scores) + " |")
+    print_economics(data_dir)
 
 
 def main():
-    if len(sys.argv) < 3 or sys.argv[1] not in ("fork", "quiz", "answer", "grade", "report"):
+    if len(sys.argv) < 3 or sys.argv[1] not in ("fork", "quiz", "answer", "grade", "report", "economics"):
         sys.exit(__doc__)
     data_dir = Path(sys.argv[2]).resolve()
     command = sys.argv[1]
+    if command in ("fork", "economics") and len(sys.argv) < 4:
+        sys.exit(__doc__)
     if command == "fork":
         command_fork(data_dir, sys.argv[3:])
+    elif command == "economics":
+        command_economics(data_dir, sys.argv[3:])
     else:
         {"quiz": command_quiz, "answer": command_answer, "grade": command_grade, "report": command_report}[command](data_dir)
 

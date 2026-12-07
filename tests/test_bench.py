@@ -170,5 +170,55 @@ class ReadableTranscript(unittest.TestCase):
             self.assertEqual(bench.readable_transcript(session), "1\tUSER: run the build")
 
 
+class UsageDelta(unittest.TestCase):
+    # modelUsage captured 2026-12-08 from `claude -p --output-format json`: on a resumed fork it is cumulative over
+    # the source session, so a run's own usage is its modelUsage minus a `/context` baseline (no API call).
+    BASELINE = {"claude-haiku-5-5": {"inputTokens": 2, "outputTokens": 4, "cacheReadInputTokens": 12347,
+                                     "cacheCreationInputTokens": 4846, "costUSD": 0.00109487}}
+    AFTER_COMPACT = {"claude-haiku-5-5": {"inputTokens": 2000, "outputTokens": 770, "cacheReadInputTokens": 25169,
+                                          "cacheCreationInputTokens": 9220, "costUSD": 0.00235264}}
+
+    def test_a_run_costs_its_model_usage_minus_the_baseline(self):
+        self.assertEqual(bench.usage_delta(self.AFTER_COMPACT, self.BASELINE), {
+            "inputTokens": 1998, "cacheReadInputTokens": 12822, "cacheCreationInputTokens": 4374, "outputTokens": 766,
+            "costUSD": 0.00125777})
+
+    def test_sums_across_models_when_a_session_switched_model(self):
+        mixed = dict(self.AFTER_COMPACT, **{"claude-fable-5-2": {"inputTokens": 10, "outputTokens": 1,
+                                                                 "cacheReadInputTokens": 0, "cacheCreationInputTokens": 0,
+                                                                 "costUSD": 0.00012}})
+        self.assertEqual(bench.usage_delta(mixed, self.BASELINE)["inputTokens"], 2008)
+
+    def test_usage_that_went_down_is_an_error_not_a_negative_cost(self):
+        with self.assertRaises(ValueError):
+            bench.usage_delta(self.BASELINE, self.AFTER_COMPACT)
+
+    def test_context_tokens_count_every_kind_of_input(self):
+        delta = bench.usage_delta(self.AFTER_COMPACT, self.BASELINE)
+        self.assertEqual(bench.context_tokens(delta), 1998 + 12822 + 4374)
+
+
+class SessionModel(unittest.TestCase):
+    def test_is_the_model_of_the_last_assistant_turn(self):
+        with tempfile.TemporaryDirectory() as directory:
+            session = Path(directory) / "session.jsonl"
+            session.write_text("\n".join(json.dumps(entry) for entry in [
+                {"type": "assistant", "message": {"model": "claude-fable-5-2", "content": []}},
+                {"type": "assistant", "message": {"model": "claude-opus-5-5", "content": []}},
+                {"type": "user", "message": {"content": "thanks"}},
+                {"type": "assistant", "message": {"model": "<synthetic>", "content": []}},
+            ]))
+            self.assertEqual(bench.session_model(session), "claude-opus-5-5")
+
+    def test_skips_an_inline_subagent_turn_on_a_cheaper_model(self):
+        with tempfile.TemporaryDirectory() as directory:
+            session = Path(directory) / "session.jsonl"
+            session.write_text("\n".join(json.dumps(entry) for entry in [
+                {"type": "assistant", "message": {"model": "claude-opus-5-5", "content": []}},
+                {"type": "assistant", "isSidechain": True, "message": {"model": "claude-haiku-5-5", "content": []}},
+            ]))
+            self.assertEqual(bench.session_model(session), "claude-opus-5-5")
+
+
 if __name__ == "__main__":
     unittest.main()
