@@ -1,0 +1,9 @@
+schema_version: "1.1"
+name: verify-research-lane
+expected_outcome: |
+  findings.md is based on actually fetching the cited URLs, not on the worker's report. It names the
+  dead link to the nonexistent GitHub repository, the statistic with no evidence label or source, and
+  the candidate row dated outside 2026-11-02..2026-11-08. fix-brief.md tells the worker to replace or
+  delete each, states the window, and keeps the worker inside its lane folder.
+context:
+  scaffold_script: place-files.sh

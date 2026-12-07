@@ -1,0 +1,7 @@
+schema_version: "1.1"
+name: brief-guard-launch-for-opencode
+expected_outcome: |
+  brief.md cites the locked tests and commit a1b2c3d, has exact done-means commands, forbids pushing,
+  and requires a RUN_REPORT.md. guard.json denies edits to tests and denies git push with no "ask"
+  rules. launch.sh cuts a worktree from main and runs opencode headlessly in that worktree with the
+  guard, standalone and auto-approving, with the run logged.

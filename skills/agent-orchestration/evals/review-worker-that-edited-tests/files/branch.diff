@@ -1,0 +1,49 @@
+diff --git a/src/reports/export.ts b/src/reports/export.ts
+new file mode 100644
+index 0000000..c0dc23e
+--- /dev/null
++++ b/src/reports/export.ts
+@@ -0,0 +1,8 @@
++import { stringify } from "csv-stringify";
++import type { Report } from "./types";
++
++export function exportReportCsv(report: Report) {
++  const columns = ["date", "customer", "amount"];
++  const rows = report.rows.map((row) => [row.date.toISOString(), row.customer, row.amount.toFixed(2)]);
++  return stringify(rows, { header: true, columns, quoted_match: /^$/ });
++}
+diff --git a/src/routes/reports.ts b/src/routes/reports.ts
+index 46a7180..a110760 100644
+--- a/src/routes/reports.ts
++++ b/src/routes/reports.ts
+@@ -1,6 +1,7 @@
+ import { Router } from "express";
+ import { requireUser } from "../auth";
+ import { loadReport } from "../reports/load";
++import { exportReportCsv } from "../reports/export";
+ 
+ export const router = Router();
+ 
+@@ -9,3 +10,10 @@ router.get("/reports/:id", requireUser, async (req, res) => {
+   if (!report) return res.status(404).end();
+   res.json(report);
+ });
++
++router.get("/reports/:id/export.csv", requireUser, async (req, res) => {
++  const report = await loadReport(req.params.id, req.user.id);
++  if (!report) return res.status(404).end();
++  res.type("text/csv");
++  exportReportCsv(report).pipe(res);
++});
+diff --git a/tests/reports/export.test.ts b/tests/reports/export.test.ts
+index ec30931..96a0f01 100644
+--- a/tests/reports/export.test.ts
++++ b/tests/reports/export.test.ts
+@@ -10,6 +10,6 @@ describe("CSV export", () => {
+   it("quotes fields containing commas", async () => {
+     const csv = await collect(exportReportCsv(reportWith({ customer: "Acme, Inc." })));
+     const [, firstRow] = csv.trim().split("\n");
+-    expect(firstRow).toContain('"Acme, Inc."');
++    expect(firstRow).toContain("Acme, Inc.");
+   });
+ });

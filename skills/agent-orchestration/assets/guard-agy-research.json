@@ -1,0 +1,14 @@
+{
+  "toolPermission": "request-review",
+  "allowNonWorkspaceAccess": false,
+  "trustedWorkspaces": ["__ROOT__"],
+  "permissions": {
+    "allow": ["command(*)", "read_url(*)", "write_file(__ROOT__/research/)"],
+    "deny": [
+      "write_file(__ROOT__/.git/)", "write_file(__ROOT__/docs/)", "write_file(__ROOT__/tests/)",
+      "write_file(__ROOT__/AGENTS.md)", "write_file(__ROOT__/CLAUDE.md)",
+      "command(git)", "command(gh)", "command(sudo)", "command(ssh)", "command(scp)",
+      "command(brew)", "command(pip install)", "command(npm publish)"
+    ]
+  }
+}

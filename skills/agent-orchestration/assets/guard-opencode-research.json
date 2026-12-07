@@ -1,0 +1,12 @@
+{
+  "permission": {
+    "edit": { "*": "deny", "research/**": "allow" },
+    "bash": {
+      "*": "allow",
+      "git *": "deny", "gh *": "deny", "sudo *": "deny", "ssh *": "deny", "scp *": "deny",
+      "brew *": "deny", "pip install*": "deny", "npm publish*": "deny"
+    },
+    "webfetch": "allow",
+    "external_directory": "deny"
+  }
+}
