@@ -4,7 +4,7 @@ Agent skills that work across harnesses (Claude Code, Codex, opencode, Cursor, G
 
 | Skill | What it does |
 |---|---|
-| [agent-orchestration](skills/agent-orchestration/SKILL.md) | Plan, brief, guard and review headless worker agents (opencode, agy, Codex CLI, Claude Code) from one interactive session. |
+| [agent-orchestration](skills/agent-orchestration/SKILL.md) | Plan, brief, guard and review headless worker agents (opencode, agy, Codex CLI, Claude Code) from one interactive session, then land their work as clean commits. |
 | [session-handoff](skills/session-handoff/SKILL.md) | Write a verified handoff doc before a long session's context runs out, and resume from one in any harness. Optional Claude Code hook triggers it automatically. |
 
 Also in this repo: [Aside](aside/README.md), a small program that shows one new idea from the task your coding agent is working on. It is not a skill and has [its own install steps](aside/README.md#using-it).
@@ -44,6 +44,8 @@ Set `HANDOFF_GATE_THRESHOLD` below your model's auto-compact point (e.g. `150000
 | Tests the worker could edit to pass | Locked before dispatch | Not guarded |
 | Research claims | Checked by script: every cited URL fetched, page dates read, unsourced numbers flagged | Read and accepted |
 | Guards (sandbox, permissions) | Probed on your machine before a new or edited guard is trusted | Assumed from docs |
+
+On seven orchestration tasks, a session with this skill passed 91 of 92 checks, against 75 with no skill and 81 with the previous version. The tasks were written alongside the skill and ran twice each: [benchmark](benchmarks/orchestration-evals/README.md).
 
 `session-handoff` triggers itself: the Stop hook fires on context size. mattpocock's `handoff` and `claude-handoff` skills are `disable-model-invocation: true`, so they run only when you remember to type the command. Against Claude Code's own `/compact`, a handoff doc scored level on a resume quiz, with fewer words and faster to write: [benchmark](benchmarks/handoff-vs-compact/README.md).
 
