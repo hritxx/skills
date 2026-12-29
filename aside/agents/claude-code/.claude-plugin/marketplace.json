@@ -1,0 +1,12 @@
+{
+  "name": "aside",
+  "description": "Aside, installed from this computer",
+  "owner": { "name": "Aside" },
+  "plugins": [
+    {
+      "name": "aside",
+      "source": "./",
+      "description": "One new, work-related idea at a time, in a quiet line above the prompt"
+    }
+  ]
+}

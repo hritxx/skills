@@ -7,6 +7,8 @@ Agent skills that work across harnesses (Claude Code, Codex, opencode, Cursor, G
 | [agent-orchestration](skills/agent-orchestration/SKILL.md) | Plan, brief, guard and review headless worker agents (opencode, agy, Codex CLI, Claude Code) from one interactive session. |
 | [session-handoff](skills/session-handoff/SKILL.md) | Write a verified handoff doc before a long session's context runs out, and resume from one in any harness. Optional Claude Code hook triggers it automatically. |
 
+Also in this repo: [Aside](aside/README.md), a small program that shows one new idea from the task your coding agent is working on. It is not a skill and has [its own install steps](aside/README.md#using-it).
+
 ## Install
 
 ```bash
@@ -60,6 +62,7 @@ The closest rival is [delegate-skills](https://github.com/amelnagdy/delegate-ski
 ## Tests
 
 ```bash
+make -C aside test check   # Aside only; needs Go and Claude Code
 bash tests/test_run_worker.sh
 python3 -m unittest discover -s tests
 bash skills/session-handoff/hooks/handoff-gate.test.sh
