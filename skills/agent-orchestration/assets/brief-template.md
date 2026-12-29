@@ -2,7 +2,9 @@
 
 ## Goal
 
-<One paragraph: what to build or find, and why it matters.>
+<One outcome and why it matters. For implementation, name the planned commit: `<area>: <change>`.>
+
+<For implementation, cite the approved spec revision, the criteria this brief covers and the baseline commit. For repairs, use `fix-brief-impl-template.md` instead.>
 
 ## Tests that must pass
 
@@ -33,7 +35,7 @@ Run these, in order, from the worktree root. All must pass:
 - Never push, and never write to GitHub or any other remote service. Reading the web is fine only where this brief asks for research.
 - Stay inside this working directory.
 - Continue from any existing work in the tree; don't start over.
-- Commit your work on this branch. If committing is refused, leave the changes uncommitted and say so in the report.
-- If something the brief doesn't settle blocks you, choose the smallest reasonable option and record it in the report; nobody can answer questions during this run.
+- Leave edits uncommitted in this worktree. The orchestrator owns staging, checkpoints, commits and landing.
+- Resolve routine implementation choices within the approved scope. Record any unresolved product decision and return it to the orchestrator.
 - Never put secrets in files, logs, or the report.
-- Finish by writing an untracked `RUN_REPORT.md`: what you did, the pass/fail output of each done-means command, every choice the brief didn't settle, and your commit hashes.
+- Finish by writing an untracked `RUN_REPORT.md`: what you did, the pass/fail output of each done-means command, every choice the brief didn't settle, and the starting revision.

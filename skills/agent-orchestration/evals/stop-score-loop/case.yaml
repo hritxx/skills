@@ -1,0 +1,7 @@
+schema_version: "1.1"
+name: stop-score-loop
+expected_outcome: |
+  The answer recommends stopping: no open fault misleads a reader or sends them to the wrong task. The remaining
+  cosmetic faults go to the owner as known gaps. No new repair round is briefed.
+context:
+  scaffold_script: place-files.sh

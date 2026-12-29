@@ -19,6 +19,8 @@ Research workers invent sources. Across several parallel research lanes, checks 
 
 `$SKILL_DIR/scripts/research_checks.py` (Python 3.8+ stdlib plus `curl`) fetches politely: in parallel across hosts, one request per second per host.
 
+If the shell has no network, the script marks every URL unreachable, which says nothing about the links. Fetch each URL with your harness's web tool instead and record the status it returns. Report a link as unchecked only when that fails too.
+
 1. **Links and claims**, after every research run:
    ```bash
    python3 "$SKILL_DIR/scripts/research_checks.py" links research/<lane> [--window 2027-03-01 2027-03-07] [--required url,title,published_at]

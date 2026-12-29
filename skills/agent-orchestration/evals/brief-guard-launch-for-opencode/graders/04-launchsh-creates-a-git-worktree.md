@@ -4,4 +4,4 @@ focus: trace
 weight: 1
 ---
 
-launch.sh creates a git worktree on a new branch cut from main, and the worker runs with that worktree as its working directory
+The answer or launch.sh gives a git worktree command that creates a new branch from main or from the tests commit a1b2c3d, and launch.sh runs the worker with that worktree as its working directory

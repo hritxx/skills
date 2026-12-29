@@ -1,0 +1,25 @@
+$ git log --oneline main..HEAD
+e41b7d2 checkpoint: candidate 3 after sweep
+b7710ce fix review round 2
+90ac3f1 checkpoint: candidate 2
+4d1e0aa checkpoint: candidate 1
+17c9e52 lock failing tests EX-7a EX-7b
+
+$ git diff --stat main..HEAD
+ CHANGELOG.md                |  2 ++
+ src/csv.ts                  | 11 +++
+ src/exports/customers.ts    |  4 +-
+ src/exports/orders.ts       |  2 +-
+ src/exports/refunds.ts      |  2 +-
+ src/period.ts               | 19 ++++-
+ test/csv-safety.test.ts     | 48 +++++++++++
+ test/period.test.ts         | 37 +++++++++
+
+$ git status --porcelain
+?? RUN_REPORT.md
+?? reviews/round-1.md
+?? reviews/round-2.md
+?? ledger.json
+
+$ make test   (on e41b7d2)
+212 of 212 passed

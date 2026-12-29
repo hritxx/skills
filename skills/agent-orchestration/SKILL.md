@@ -1,6 +1,6 @@
 ---
 name: agent-orchestration
-description: Orchestrate headless worker agents (opencode, agy, Codex CLI, Claude Code) from an interactive session. You write the specs, locked tests, briefs and permission guards; workers implement or research in git worktrees; you review their diffs. Use when handing implementation, research or a fix round to another agent CLI, running workers in parallel, writing a brief or guard config for a headless run, choosing which agent CLI should execute a task, or verifying what a worker produced, including research citations and dates.
+description: Orchestrate headless worker agents (opencode, agy, Codex CLI, Claude Code) from an interactive session. You write the specs, locked tests, briefs and permission guards; workers implement or research in git worktrees; you review their diffs. Use when handing implementation, research or a fix round to another agent CLI, running workers in parallel, writing a brief or guard config for a headless run, choosing which agent CLI should execute a task, deciding which review findings to repair or when to stop a review loop, planning and landing commits from agent work, or verifying what a worker produced, including research citations and dates.
 ---
 
 # Agent orchestration
@@ -16,37 +16,42 @@ Parallelism belongs in worker processes. Spawning subagents of your own model mu
 Exactly three things cross from orchestrator to worker, and four come back:
 
 - **In:** a brief (what and why, as markdown), committed tests (the acceptance bar), a guard (what the worker may touch).
-- **Out:** commits or edits on its branch, an untracked `RUN_REPORT.md`, a log, an exit code.
+- **Out:** worktree edits (and private checkpoints if the brief permits them), an untracked `RUN_REPORT.md`, a log, an exit code.
 
-Any agent CLI with a headless mode fits this contract, so workers are swappable and the state lives in the repo, where another orchestrator or a human can pick it up mid-flight.
+Any agent CLI with a headless mode fits this contract, so workers are swappable and the state lives in the worktree and shared run folder, where another orchestrator or a human can pick it up mid-flight.
 
 ## Workflow
 
-Each task moves through four gates in order: **spec approved → tests fail → tests pass → independent review.** Data loads add a fifth: a validator passes and a domain expert signs off a before/after diff.
+Each package (one approved spec) moves through four gates in order: **spec approved → tests fail → tests pass → final sweep clean.** Data loads add a fifth: a validator passes and a domain expert signs off a before/after diff.
 
 ### 1. Set up the repo once
 
 - `AGENTS.md` at the root: code rules, verify commands, commit conventions. It is the one rules file every vendor's agent reads. Point `CLAUDE.md` (or your harness's equivalent) at it.
-- Working memory in the repo, so nothing important lives only in a chat transcript:
-  - `docs/worklog/checklist.md`: every task with an ID, lane, dependencies (*Needs*), state and evidence.
-  - `docs/worklog/YYYY-MM-DD.md`: what happened that day, decisions, the URL of everything published, carry-over.
-  - `docs/worklog/decisions.md`: decisions that outlive a day, each with its reason.
-- An orchestration folder (e.g. `.orchestration/`, git-ignored) for briefs, guards and `logs/`.
+- Keep task IDs, dependencies, briefs, the finding ledger, run reports, logs and screenshots in the project’s designated working area. An ignored orchestration folder is sufficient. Put lasting decisions in the project’s existing design records. Keep the location of the current task and run folder discoverable at handoff.
+- Read the [commit policy](references/commit-policy.md) before you split work into briefs: one logical change, one brief, one planned commit.
 - Add `/node_modules` to `.git/info/exclude` (shared by all worktrees) if you symlink dependencies into worktrees: a `node_modules/` ignore pattern matches directories, not symlinks.
 
-Done when a fresh agent can read `AGENTS.md` → the checklist → the owning issue and know the full state.
+Done when a fresh agent can read `AGENTS.md` → the owning issue → the run folder and know the full state.
 
-### 2. Write and lock the tests
+### 2. Approve the specification
 
-Write the acceptance tests yourself. Run the full suite and confirm that only the new tests fail, each with the expected message: a test failing on its own typo proves nothing. Commit them and record the commit hash; the brief cites it.
+For implementation work, give the independent test author (you or a separate worker) the proposed requirements before approval. Ask how to verify each mandatory behavior and which existing behaviors must survive. Resolve material objections, record the acceptance criteria and relevant baseline examples in the spec or owning issue, and pin its approved revision in the brief. Any planning score is advisory. The owner decides subsequent scope changes.
 
-### 3. Cut a worktree
+When using cross-model deliberation, start with independent proposals, then exchange concrete objections. Before approval, check feasibility against the repository, ownership of dependencies, edge cases and non-goals. For existing features, capture the relevant baseline through a characterization test, fixture, screenshot or interaction trace.
+
+Map each mandatory criterion to a check, and prove each check can see its fault: it fails on a known bad example, and it runs on named real data as well as a fixture. A check that compares null with null, or only ever sees a small sample, passes while production is wrong.
+
+Done when every criterion has a proven check, no material objection is open, and the owner has approved the revision.
+
+### 3. Cut a worktree and lock the tests
 
 ```bash
 git worktree add ../<repo>-wt/<id>-<slug> -b <id>-<slug> <base>
 ```
 
 Cut every branch from the base, never from another feature branch, so no run silently depends on unmerged work. Symlinking `node_modules` from the main checkout is safe only for runs that install nothing; a run that adds packages needs its own `npm ci`.
+
+In that worktree, have the independent author write acceptance tests. Verify baseline checks pass and the new feature tests fail for the expected reason. The orchestrator locks the test paths in a private checkpoint on the work branch. Record its hash in the brief. The tests land in the same commit as their implementation.
 
 ### 4. Write the brief
 
@@ -67,7 +72,7 @@ Guards stop honest mistakes; they are not security boundaries. Treat reads as un
 
 Every rule in a headless guard must resolve to allow or deny: a prompt with no human to answer it hangs or kills the run. Before trusting a new or edited guard, run [assets/probe-brief.md](assets/probe-brief.md) through it and check the disk, not the worker's report.
 
-Use a reviewer from a different model family than the implementer; a same-family reviewer tends to agree with the code it reads.
+Use deterministic commands for path checks, hashes, test results and review counts. Use a smaller worker for a narrow verification when sufficient. Reserve stronger reasoning for design, the full review, high-risk integration and disputed evidence. Use a reviewer from a different model family than the implementer; a same-family reviewer tends to agree with the code it reads.
 
 ### 6. Launch
 
@@ -89,11 +94,15 @@ When the owner asks for progress, `tail -c 300 logs/<title>.log` is enough. One 
 
 ### 7. Review
 
-When a run exits:
+For implementation work, read the [review protocol](references/review-protocol.md) before the first review. It defines the output audit, the three kinds of review (full, repair, final sweep), the finding ledger, and how to treat scores.
+
+Record `git for-each-ref` and `git worktree list` before launch and compare both at exit: a worker refused a plain `git commit` can commit from a second worktree, which leaves HEAD where it was. Investigate any new ref, worktree or commit before accepting the result. Set the guard to match checkpoint ownership in the brief. The supplied guards default to orchestrator-owned commits where supported.
+
+For every run:
 
 1. Read `RUN_REPORT.md` and the log tail. A `run-worker: WARNING main checkout changed` line means HEAD or `git status` of the main checkout changed during the run, most likely because the worker left its worktree: inspect it before anything else. The check can't see edits to already-dirty or ignored files, and your own edits there trigger it too.
-2. Read `git diff <base>..<branch>` (plus uncommitted changes), never the worker's summary of it.
-3. Confirm the locked tests are byte-identical: `git diff <tests-commit> -- tests/` is empty.
+2. Inspect the actual diff and any uncommitted changes in the worktree. For the initial review compare the candidate with the package baseline. For repair verification compare it with the last reviewed candidate.
+3. Confirm each locked test path matches its recorded revision in the candidate worktree. Before recording a new lock for added regression tests, verify that all earlier locked paths still match. Cite the current lock in the repair brief.
 4. Confirm only paths the brief allowed changed, committed or not: `git diff --stat <base>..<branch>` plus `git status --porcelain` in the worktree. This is what catches writes through the shell.
 5. Re-run the done-means commands yourself against a **fresh** server: kill the port first, so a stale server can't answer for old code.
 6. Where data or responses change, compare against the previous version (parity fixtures).
@@ -102,14 +111,20 @@ Done when every item above has evidence you observed yourself. A worker's "all t
 
 ### 8. Fix round, then merge
 
-For findings, write a fix brief listing each finding with its evidence, then run the worker again:
+For implementation findings, follow the review protocol:
+
+1. Record a decision for every finding: `block`, `fix`, `defer` or `reject`. Only a `block` earns another review.
+2. Write the repair brief from [assets/fix-brief-impl-template.md](assets/fix-brief-impl-template.md). It names the broken rule and every place that rule applies, not only the place reported.
+3. Review each `block` repair, starting with what it cut to fit any limit.
+4. After three reviews of the package with a blocker still open, change the approach. The protocol picks the move from the ledger.
+5. Sweep the whole result once before landing.
+
+Choose how to run the repair worker:
 
 - **Resume** (pass the session id as the 6th argument to `run-worker.sh`) when the worker's earlier reasoning matters. A resumed run carries its whole earlier context and can cost more than the first run.
 - **Fresh run** with a brief that points at the files, for a small fix. Cheaper.
-- **Score in a fresh session** and pin the commit hashes being scored: a scorer that resumes anchors on its own earlier numbers.
-- **Stop after three rounds on the same finding.** A worker that hasn't fixed it in three tries is missing something the brief doesn't say: rewrite the brief, move the task to another model family, or take it to the owner.
 
-Merge into the base when review is clean. Publishing (push, PR, issue comment) is yours, on the owner's word, and each published URL goes in the day file.
+When the sweep and your own checks pass on the same candidate, build the planned commits once and land them with the [commit policy](references/commit-policy.md). Publishing (push, PR, issue comment) waits for the owner's word.
 
 ## Parallelism
 

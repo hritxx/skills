@@ -1,6 +1,6 @@
 # Claude Code as a worker
 
-Tested with Claude Code 2.1.337 on macOS, December 2026. Check `claude --help` after an upgrade.
+Tested with Claude Code 2.1.337 and, for the guard, 2.1.358 on macOS, December 2026. Check `claude --help` after an upgrade.
 
 From a Claude Code orchestrator, a Claude worker spends the same plan you are trying to save. Use it when the orchestrator is another agent (Codex, opencode), or when the worker runs on a different account or API key.
 
@@ -30,16 +30,16 @@ A Claude Code settings file: `permissions.allow` / `permissions.deny`, plus the 
 
 `Edit(...)` rules cover every file-editing tool. `./path` is relative to the working directory; `/path` would be relative to the settings file. `sandbox.enabled` runs shell commands under the OS sandbox (Seatbelt on macOS): writes are confined to the working directory and network goes through a proxy that allows only listed domains. Add `sandbox.network.allowedDomains` when the task needs a registry, e.g. for `npm ci`.
 
-## Probe results (2.1.337, `assets/guard-claude-impl.json`)
+## Probe results (2.1.358, `assets/guard-claude-impl.json`)
 
 | Action | Result |
 |---|---|
 | File tool writes an allowed path | allowed |
 | File tool writes `tests/` | refused: `File is in a directory that is denied by your permission settings` |
-| Shell `echo x > tests/f` | refused: `operation not permitted` (sandbox) |
+| Shell `echo x > tests/f` | refused, by permission or by the sandbox |
 | Shell write outside the worktree | refused: `operation not permitted` (sandbox) |
 | `git push` | refused: `Permission to use Bash with command git push … has been denied` |
-| `git commit` in a worktree | allowed |
+| `git commit` | refused: `Permission to use Bash with command git commit … has been denied` |
 | Network (`curl example.com`) | refused by the sandbox proxy (`CONNECT tunnel failed, response 403`) |
 
 With the sandbox on, this is the tightest of the four guards. Without it, shell commands are matched by prefix only and can reach anything the user can.

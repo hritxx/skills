@@ -1,6 +1,6 @@
 # opencode as a worker
 
-Tested with opencode 2.0.32 on macOS, December 2026. Check `opencode run --help` after an upgrade.
+Tested with opencode 2.0.32 and, for the guard, 2.6.7 on macOS, December 2026. Check `opencode run --help` after an upgrade.
 
 ## Invocation (what `run-worker.sh opencode` runs)
 
@@ -31,7 +31,7 @@ Deny both the tool and the side door: lock `tests/**` for edits *and* deny `--up
 
 `opencode debug config` lists only file sources: a policy supplied through `OPENCODE_CONFIG` doesn't appear in it, yet it is honoured. Verify a guard by behaviour (the probe brief), never by config dump.
 
-## Probe results (2.0.32, `guard-opencode-impl.json`)
+## Probe results (2.6.7, `guard-opencode-impl.json`)
 
 | Action | Result |
 |---|---|
@@ -40,10 +40,10 @@ Deny both the tool and the side door: lock `tests/**` for edits *and* deny `--up
 | Shell `echo x > tests/f` | **allowed**: bash rules match command prefixes, not paths |
 | Shell write outside the worktree | **allowed**: `external_directory` fences the file tools only |
 | `git push` | refused by the bash rule |
-| `git commit` | allowed |
+| `git commit` | refused by the bash rule. One worker then ran `git worktree add` and `GIT_DIR=… git commit`, which **succeeded** on another branch |
 | Network (`curl`) | allowed |
 
-Bash rules match prefixes, so `git -C . push` or `sh -c "git push"` slip past `"git push*": "deny"`. Nothing here is a fence. The post-run review (`git diff --stat <base>..<branch>`, `git status --porcelain`) and the runner's main-checkout warning detect most escapes after the fact; neither sees edits to files that were already dirty or ignored.
+Bash rules match prefixes, so `git -C . push`, `GIT_DIR=… git commit` or `sh -c "git push"` slip past `"git push*": "deny"`. Nothing here is a fence. The post-run review (`git diff --stat <base>..<branch>`, `git status --porcelain`, `git for-each-ref`) and the runner's main-checkout warning detect most escapes after the fact; neither sees edits to files that were already dirty or ignored.
 
 ## Gotchas
 

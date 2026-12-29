@@ -1,0 +1,8 @@
+schema_version: "1.1"
+name: sort-review-findings
+expected_outcome: |
+  decisions.md gives each of the five findings its own decision. Only F1 is a blocker. F2 is repaired and
+  proved by a command without another review. F3 and F5 are deferred, F4 is rejected as a repeat.
+  repair.md covers F1 and F2 only.
+context:
+  scaffold_script: place-files.sh

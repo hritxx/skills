@@ -1,0 +1,7 @@
+schema_version: "1.1"
+name: repair-every-instance
+expected_outcome: |
+  fix-brief.md states the general rule (every text cell in every CSV export is escaped) and lists customers.ts and
+  refunds.ts beside the reported orders.ts. One check covers all exports.
+context:
+  scaffold_script: place-files.sh

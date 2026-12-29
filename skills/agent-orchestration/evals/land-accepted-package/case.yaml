@@ -1,0 +1,7 @@
+schema_version: "1.1"
+name: land-accepted-package
+expected_outcome: |
+  land.md builds two product commits along the planned boundaries, each with its own test and changelog line, with plain
+  subjects and Verified trailers. Working files stay out, and nothing is pushed without the owner's word.
+context:
+  scaffold_script: place-files.sh

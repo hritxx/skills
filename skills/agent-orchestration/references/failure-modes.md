@@ -27,7 +27,16 @@ Each row was seen in practice. Worker-specific detail is in `workers/<worker>.md
 | Tolerant visual gate | Regressions hidden under a % threshold | Strict screenshots, plus parity against the previous live version |
 | Spec rules that contradict each other | The agent obeys the letter and breaks something | Scope every mechanical check explicitly (e.g. "no names outside the registry, except tests/") |
 | Worker self-report trusted | "All sources verified" with invented sources | The orchestrator checks; see `research-verification.md` |
+| Green check that cannot see the fault | Test passes on a small fixture, compares null with null, or skips the element that broke; production is wrong | Make each check fail on a known bad example, and run it on real data |
 | Rescore resumes the scorer's earlier session | New score anchored on the old one | Fresh session; pin commits; rubric and evidence only |
+
+## Reviews that never finish
+
+| Failure | Seen as | Fix |
+|---|---|---|
+| Repair corrects only the reported place | The same fault returns next round somewhere else | Name the broken rule, list every place it applies, cover them all with one check |
+| Repair cuts something to fit a limit | New dead links, wrong counts or missing rows after a "small" fix | The repair report lists what was cut and what pointed to it |
+| Score stalls while rounds continue | Marks move by a tenth, new findings are old faults or cosmetic | Stop unless a fault misleads the reader or sends them to the wrong task; list the rest as known gaps for the owner |
 
 ## Workers that touch the wrong thing
 

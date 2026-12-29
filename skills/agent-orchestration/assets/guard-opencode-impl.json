@@ -4,7 +4,7 @@
     "bash": {
       "*": "allow",
       "git push*": "deny", "git switch*": "deny", "git checkout*": "deny", "git reset --hard*": "deny",
-      "git commit --amend*": "deny", "git revert*": "deny",
+      "git commit*": "deny", "git revert*": "deny",
       "gh *": "deny", "*update-snapshots*": "deny", "sudo *": "deny"
     },
     "external_directory": "deny"

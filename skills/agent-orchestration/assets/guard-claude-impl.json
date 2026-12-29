@@ -4,7 +4,7 @@
     "deny": [
       "Edit(./tests/**)", "Edit(./data/**)", "Edit(./docs/worklog/**)",
       "Bash(git push:*)", "Bash(git switch:*)", "Bash(git checkout:*)", "Bash(git reset --hard:*)",
-      "Bash(git commit --amend:*)", "Bash(git revert:*)", "Bash(gh:*)", "Bash(sudo:*)",
+      "Bash(git commit:*)", "Bash(git revert:*)", "Bash(gh:*)", "Bash(sudo:*)",
       "WebFetch", "WebSearch"
     ]
   },
