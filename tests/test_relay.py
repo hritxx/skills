@@ -45,7 +45,7 @@ None.
 
 class Args(unittest.TestCase):
     def kept(self, harness, *args):
-        kept, direct, _ = relay.read_args(harness, list(args))
+        kept, direct = relay.read_args(harness, list(args))
         self.assertFalse(direct)
         return kept
 
@@ -69,10 +69,6 @@ class Args(unittest.TestCase):
         for harness, args in [("claude", ["mcp", "list"]), ("claude", ["-p", "hi"]), ("claude", ["--version"]),
                               ("codex", ["exec", "hi"]), ("opencode", ["run", "hi"]), ("agy", ["--print", "hi"])]:
             self.assertTrue(relay.read_args(harness, args)[1], (harness, args))
-
-    def test_worktree_sessions_continue_in_the_worktree(self):
-        self.assertTrue(relay.read_args("claude", ["-w", "feature"])[2])
-        self.assertFalse(relay.read_args("claude", ["--model", "opus"])[2])
 
     def test_a_flag_relay_adds_is_not_repeated(self):
         self.assertEqual(relay.build_command("codex", ["--no-daemon"], None, {}, ""), ["codex", "--no-daemon"])
@@ -396,14 +392,19 @@ class Filing(unittest.TestCase):
         self.addCleanup(lambda: subprocess.run(["rm", "-r", str(self.root)]))
 
     def test_two_docs_in_one_second_get_two_files(self):
-        paths = {relay.file_doc(DOC, self.root, "") for _ in range(3)}
+        paths = {relay.file_doc(DOC, self.root, self.open(self.root)) for _ in range(3)}
         self.assertEqual(len(paths), 3)
 
     def test_read_only_project_files_the_doc_in_the_home_folder(self):
         project = self.root / "locked"
         project.mkdir(mode=0o500)
         self.use_state_folder()
-        self.assertIn(self.root / "state", relay.file_doc(DOC, project, "").parents)
+        self.assertIn(self.root / "state", relay.file_doc(DOC, project, self.open(project)).parents)
+
+    def open(self, path):
+        fd = os.open(path, relay.FOLDER)
+        self.addCleanup(os.close, fd)
+        return fd
 
     def use_state_folder(self):
         original, relay.STATE = relay.STATE, self.root / "state"
@@ -413,21 +414,21 @@ class Filing(unittest.TestCase):
         self.use_state_folder()
         (self.root / "elsewhere").mkdir()
         (self.root / ".agents").symlink_to(self.root / "elsewhere")
-        self.assertIn(self.root / "state", relay.file_doc(DOC, self.root, "").parents)
+        self.assertIn(self.root / "state", relay.file_doc(DOC, self.root, self.open(self.root)).parents)
         self.assertEqual(list((self.root / "elsewhere").iterdir()), [])
 
     def test_the_exclude_file_is_extended_once_and_never_through_a_link(self):
         info = self.root / "info"
         info.mkdir()
         (info / "exclude").write_text("*.log")
-        relay.exclude_handoffs(self.root)
-        relay.exclude_handoffs(self.root)
+        relay.exclude_handoffs(self.open(self.root))
+        relay.exclude_handoffs(self.open(self.root))
         self.assertEqual((info / "exclude").read_text(), "*.log\n.agents/handoffs/\n")
         (info / "exclude").unlink()
         (self.root / "other").write_text("")
         (info / "exclude").symlink_to(self.root / "other")
         with self.assertRaises(OSError):
-            relay.exclude_handoffs(self.root)
+            relay.exclude_handoffs(self.open(self.root))
         self.assertEqual((self.root / "other").read_text(), "")
 
     def test_a_linked_doc_is_not_read(self):
@@ -443,15 +444,34 @@ class Filing(unittest.TestCase):
         for command in (["init", "-q", repo], ["-C", repo, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q",
                         "--allow-empty", "-m", "x"], ["-C", repo, "worktree", "add", "-q", tree]):
             subprocess.run(["git", *command], check=True, capture_output=True)
-        place = {"dir": repo, "worktree": True, "git": f"{repo}/.git"}
-        self.assertEqual(relay.project_dir(place, tree), tree)
+        place = {"dir": repo, "fd": self.open(repo), "worktree": True, "git": f"{repo}/.git"}
+        project = lambda reported, **change: relay.find_project(dict(place, **change), reported)[0]
         (Path(tree) / "src").mkdir()
-        self.assertEqual(relay.project_dir(place, f"{tree}/src"), tree)
-        self.assertEqual(relay.project_dir(place, str(self.root)), repo)
-        # A forged record in the repository does not make another folder one of its worktrees.
-        (Path(repo) / ".git/worktrees/tree/gitdir").write_text(f"{self.root}/.git\n")
-        self.assertEqual(relay.project_dir(place, str(self.root)), repo)
-        self.assertEqual(relay.project_dir(dict(place, worktree=False), tree), repo)
+        self.assertEqual(project(tree), tree)
+        self.assertEqual(project(f"{tree}/src"), tree)
+        self.assertEqual(project(str(self.root)), repo)
+        self.assertEqual(project(tree, worktree=False), repo)
+        # A folder that claims to be a worktree is refused: the repository does not know it.
+        forged = Path(os.path.realpath(self.root)) / "forged"
+        forged.mkdir()
+        (forged / ".git").write_text(f"gitdir: {repo}/.git/worktrees/tree\n")
+        self.assertEqual(project(str(forged)), repo)
+        # So is a folder the repository names but which does not say so itself.
+        (Path(repo) / ".git/worktrees/tree/gitdir").write_text(f"{os.path.realpath(self.root)}/.git\n")
+        self.assertEqual(project(str(self.root)), repo)
+
+    def test_a_folder_swapped_for_a_link_after_the_check_is_not_followed(self):
+        project, elsewhere = self.root / "project", self.root / "elsewhere"
+        project.mkdir()
+        elsewhere.mkdir()
+        fd = self.open(project)
+        project.rename(self.root / "moved")
+        project.symlink_to(elsewhere)
+        relay.file_doc(DOC, project, fd)
+        self.assertEqual(list(elsewhere.iterdir()), [])
+        self.assertEqual(len(list((self.root / "moved/.agents/handoffs").iterdir())), 1)
+        with self.assertRaises(OSError):
+            relay.open_without_links(os.path.realpath(self.root) + "/project")
 
 
 class Setup(unittest.TestCase):

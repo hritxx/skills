@@ -37,6 +37,7 @@ WINDOW_SHARE = 0.7
 REFRESH_SHARE = 1 / 3
 WORKING_ROOM = 0.25
 MAX_DOC_CHARS = 1_000_000
+FOLDER = os.O_RDONLY | os.O_DIRECTORY
 MAX_SESSIONS = 25
 SHORT_SESSION_SECONDS = 120
 SHORT_SESSIONS_IN_A_ROW = 3
@@ -65,7 +66,6 @@ HARNESSES = {
                           "--teleport -w --worktree"),
         "drop": words("-c --continue -r --resume --fork-session --session-id --from-pr --teleport "
                       "-w --worktree --tmux"),
-        "moves": words("-w --worktree"),
         "direct": words("-p --print -h --help -v --version --bg --background --cloud --bare --safe-mode"),
         "commands": words("accept-program agents attach auth auto-mode doctor gateway import install logs "
                           "mcp plugin plugins purge respawn rm setup-token stop kill ultrareview update upgrade"),
@@ -77,7 +77,6 @@ HARNESSES = {
         "many": words("-i --image"),
         "optional": set(),
         "drop": words("-i --image -C --cd --worktree --last --all --include-non-interactive"),
-        "moves": words("-C --cd --worktree"),
         "direct": words("-h --help -V --version --cloud --remote"),
         "commands": words("agents exec e review login logout mcp plugin app-server remote-control app "
                           "completion update doctor sandbox debug queue archive delete migrate-rollouts "
@@ -89,7 +88,6 @@ HARNESSES = {
         "many": set(),
         "optional": set(),
         "drop": words("-c --continue -s --session -p --prompt"),
-        "moves": set(),
         "direct": words("-h --help -v --version --wizard --completions --server"),
         "commands": words("upgrade update uninstall acp api debug auth mcp plugin models stats mini run "
                           "session service reload machine pair serve"),
@@ -101,7 +99,6 @@ HARNESSES = {
         "many": set(),
         "optional": set(),
         "drop": words("-c --continue --conversation -r --resume -i --prompt-interactive --new-project"),
-        "moves": set(),
         "direct": words("-h --help -p --print --prompt --hub --remote-agent --server"),
         "commands": words("acp agent agents agentview changelog conversations help install login logout "
                           "mcp mic-serve models plugin plugins remote-control server update usage"),
@@ -113,17 +110,17 @@ HARNESSES = {
 # --- arguments -------------------------------------------------------------------------
 
 def read_args(harness, args):
-    """Return (kept, direct, moves): the arguments a later session reuses, whether relay
-    should step aside for this command, and whether the CLI starts in another directory."""
+    """Return (kept, direct): the arguments a later session reuses, and whether relay should
+    step aside for this command."""
     spec = HARNESSES[harness]
-    kept, moves, first_word, i = [], False, True, 0
+    kept, first_word, i = [], True, 0
     while i < len(args):
         arg = args[i]
         if arg == "--":
             break
         if not arg.startswith("-") or arg == "-":
             if first_word and arg in spec["commands"]:
-                return args, True, False
+                return args, True
             first_word = False
             if harness == "opencode":   # its bare argument is a directory, not a prompt
                 kept.append(arg)
@@ -131,7 +128,7 @@ def read_args(harness, args):
             continue
         name, inline, _ = arg.partition("=")
         if name in spec["direct"]:
-            return args, True, False
+            return args, True
         end = i + 1
         if not inline:
             if name in spec["value"]:
@@ -141,11 +138,10 @@ def read_args(harness, args):
             elif name in spec["many"]:
                 while end < len(args) and not args[end].startswith("-"):
                     end += 1
-        moves = moves or name in spec["moves"]
         if name not in spec["drop"]:
             kept += args[i:end]
         i = end
-    return kept, False, moves
+    return kept, False
 
 
 def hook_command(harness):
@@ -508,29 +504,61 @@ def find_place(harness, args):
             directory = os.path.join(directory, take_option(args, flag)[1] or "")
     directory = os.path.realpath(directory)
     names = {a.partition("=")[0] for a in args}
-    return {"dir": directory, "worktree": bool(names & {"-w", "--worktree"}),
-            "git": git_output("-C", directory, "rev-parse", "--path-format=absolute", "--git-common-dir")}
+    git = git_output("-C", directory, "rev-parse", "--path-format=absolute", "--git-common-dir")
+    # Both folders stay open: a path can be made to lead elsewhere later, an open folder cannot.
+    return {"dir": directory, "fd": os.open(directory, FOLDER), "worktree": bool(names & {"-w", "--worktree"}),
+            "git": os.path.realpath(git) if git else "", "git_fd": os.open(git, FOLDER) if git else None}
 
 
-def project_dir(place, reported):
-    """The root of the worktree the session reported, if it belongs to the repository we started in.
+def open_without_links(path):
+    """Open an absolute folder path, refusing a link in any part of it."""
+    fd = os.open("/", FOLDER)
+    for part in Path(path).parts[1:]:
+        try:
+            inner = os.open(part, FOLDER | os.O_NOFOLLOW, dir_fd=fd)
+        finally:
+            os.close(fd)
+        fd = inner
+    return fd
 
-    What decides is the `.git` file in that folder, which must point back to our repository. A
-    sandboxed agent can put one only where it can already write, so it gains nothing by lying."""
+
+def read_line(name, folder_fd=None):
+    fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=folder_fd)
+    with open(fd, encoding="utf-8", errors="replace") as handle:
+        return handle.read(4096).strip()
+
+
+def is_our_worktree(place, root, root_fd):
+    """Git links a worktree both ways: its `.git` file names an entry in the repository, and that
+    entry names the file. Forging the pair takes write access to the repository's .git, which
+    already allows running code through its hooks."""
+    pointer = read_line(".git", root_fd)
+    if not pointer.startswith("gitdir: "):
+        return False
+    entry = os.path.realpath(os.path.join(root, pointer[len("gitdir: "):]))
+    return (os.path.dirname(entry) == os.path.join(place["git"], "worktrees")
+            and os.path.realpath(os.path.join(entry, read_line(os.path.join(entry, "gitdir")))) == f"{root}/.git")
+
+
+def find_project(place, reported):
+    """Return (path, open folder) of the worktree the session reported, or of where we started."""
     if place["worktree"] and place["git"] and reported:
-        entries = os.path.join(os.path.realpath(place["git"]), "worktrees") + os.sep
         real = Path(os.path.realpath(reported))
         for root in [real, *real.parents]:
-            try:
-                fd = os.open(root / ".git", os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
-                with open(fd, encoding="utf-8", errors="replace") as handle:
-                    pointer = handle.read(4096)
-            except OSError:   # none here, or a directory: a repository of its own
+            if not os.path.lexists(root / ".git"):
                 continue
-            if pointer.startswith("gitdir: ") and os.path.realpath(root / pointer[8:].strip()).startswith(entries):
-                return str(root)
+            try:
+                fd = open_without_links(root)
+            except OSError:
+                break
+            try:
+                if is_our_worktree(place, str(root), fd):
+                    return str(root), fd
+            except OSError:   # .git is a folder: a repository of its own
+                pass
+            os.close(fd)
             break
-    return place["dir"]
+    return place["dir"], place["fd"]
 
 
 def read_doc(folder_fd):
@@ -542,43 +570,47 @@ def read_doc(folder_fd):
         return handle.read(MAX_DOC_CHARS)
 
 
-def file_doc(text, project, git_dir):
+def file_doc(text, project, project_fd, git_fd=None):
     """Save the doc in the project. The agent cannot always: Codex's sandbox blocks .agents/ and .git/."""
     title = re.search(r"^# Handoff: *(.+)$", text, flags=re.M)
     topic = "-".join(re.findall(r"[a-z0-9]+", title.group(1).lower())[:4]) if title else ""
     name = f"{time.strftime('%Y-%m-%d-%H%M%S')}-{(topic or 'relay')[:60]}"
     try:
-        target = write_new(project, [".agents", "handoffs"], name, text)
+        target = write_new(project, project_fd, [".agents", "handoffs"], name, text)
     except OSError:   # a read-only project must not lose the handoff
         STATE.mkdir(parents=True, exist_ok=True)
-        return write_new(STATE, ["handoffs"], name, text)
-    if git_dir:
+        state_fd = os.open(STATE, FOLDER)
         try:
-            exclude_handoffs(git_dir)
+            return write_new(STATE, state_fd, ["handoffs"], name, text)
+        finally:
+            os.close(state_fd)
+    if git_fd is not None:
+        try:
+            exclude_handoffs(git_fd)
         except OSError:
             pass   # the doc then shows as untracked, which is harmless
     return target
 
 
-def open_folder(base, names):
-    """Open base/names..., creating what is missing. A link on the way is an error: checking
-    first and opening later would leave time to swap a folder for a link."""
-    fd = os.open(base, os.O_RDONLY | os.O_DIRECTORY)
+def open_folder(base_fd, names):
+    """Open names... under an open folder, creating what is missing. A link on the way is an error:
+    checking first and opening later would leave time to swap a folder for a link."""
+    fd = os.dup(base_fd)
     for name in names:
         try:
             try:
                 os.mkdir(name, dir_fd=fd)
             except FileExistsError:
                 pass
-            inner = os.open(name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=fd)
+            inner = os.open(name, FOLDER | os.O_NOFOLLOW, dir_fd=fd)
         finally:
             os.close(fd)
         fd = inner
     return fd
 
 
-def exclude_handoffs(git_dir):
-    folder = open_folder(git_dir, ["info"])
+def exclude_handoffs(git_fd):
+    folder = open_folder(git_fd, ["info"])
     try:
         fd = os.open("exclude", os.O_RDWR | os.O_CREAT | os.O_APPEND | os.O_NOFOLLOW, 0o644, dir_fd=folder)
         with open(fd, "r+", encoding="utf-8", errors="surrogateescape") as handle:
@@ -589,9 +621,9 @@ def exclude_handoffs(git_dir):
         os.close(folder)
 
 
-def write_new(base, names, name, text):
+def write_new(base, base_fd, names, name, text):
     """Write a file that did not exist: two relays may file docs in one project at once."""
-    folder = open_folder(base, names)
+    folder = open_folder(base_fd, names)
     try:
         for suffix in ["", *(f"-{n}" for n in range(2, 100))]:
             try:
@@ -674,10 +706,11 @@ def turn_is_over(folder, settle):
     return (folder / "handoff.json").exists()
 
 
-def run_session(command, env, cwd, folder, settle, place):
-    """Run one session. Returns ("exit", code) or ("next", handoff, filed doc, project)."""
-    folder_fd = os.open(folder, os.O_RDONLY | os.O_DIRECTORY)
-    child = subprocess.Popen(command, env=env, cwd=cwd)
+def run_session(command, env, folder, settle, place):
+    """Run one session in the current directory. Returns ("exit", code, filed doc) or
+    ("next", handoff, filed doc, (project path, open project folder))."""
+    folder_fd = os.open(folder, FOLDER)
+    child = subprocess.Popen(command, env=env)
     pid, filed, filed_stamp, current = child.pid, None, None, None
 
     def end(signum, _frame):
@@ -707,8 +740,8 @@ def run_session(command, env, cwd, folder, settle, place):
         if stamp != filed_stamp:
             filed_stamp, current = stamp, None
             try:
-                project = project_dir(place, (read_json(folder / "session.json") or {}).get("cwd"))
-                filed = current = file_doc(read_doc(folder_fd), project, place["git"])
+                project = find_project(place, (read_json(folder / "session.json") or {}).get("cwd"))
+                filed = current = file_doc(read_doc(folder_fd), *project, place["git_fd"])
             except OSError as error:
                 notify(f"Could not save the handoff, so this session stays open: {error}")
             if handoff["status"] == "paused":
@@ -722,7 +755,7 @@ def run_session(command, env, cwd, folder, settle, place):
 
 def launch(harness, args):
     env = dict(os.environ)
-    kept, direct, moves = read_args(harness, args)
+    kept, direct = read_args(harness, args)
     inside = env.pop("RELAY_DIR", None)
     if direct or inside or not (sys.stdin.isatty() and sys.stdout.isatty()):
         os.execvpe(harness, [harness] + args, env)
@@ -747,7 +780,7 @@ def launch(harness, args):
     settle = float(env.get("RELAY_SETTLE_SECONDS") or 3)
     run = {"session": 1, "max": int(env.get("RELAY_MAX_SESSIONS") or MAX_SESSIONS), "short_sessions": 0,
            "short": int(env.get("RELAY_SHORT_SECONDS") or SHORT_SESSION_SECONDS)}
-    cwd, prompt, filed, clean = os.getcwd(), None, None, False
+    prompt, filed, clean = None, None, False
     # Ctrl-C belongs to the CLI. A handler, not SIG_IGN, because the child would inherit that.
     signal.signal(signal.SIGINT, lambda *_: None)
     try:
@@ -759,7 +792,7 @@ def launch(harness, args):
             env.update(RELAY_DIR=str(folder), RELAY_HARNESS=harness)
             session_env = dict(env)
             command = build_command(harness, args if prompt is None else kept, prompt, session_env, private)
-            result = run_session(command, session_env, cwd, folder, settle, place)
+            result = run_session(command, session_env, folder, settle, place)
             filed = result[2] or filed
             if result[0] == "exit":
                 clean = result[1] == 0   # otherwise the CLI may not have reset the terminal
@@ -768,8 +801,9 @@ def launch(harness, args):
                 return result[1]
             _, handoff, filed, project = result
             restore_terminal(saved)
-            # Checked again: the folder could have been swapped for a link since it was accepted.
-            cwd = project if moves and os.path.realpath(project) == project else place["dir"] if moves else cwd
+            # The open folder, not its path: that is the one that was checked.
+            os.fchdir(project[1])
+            env["PWD"] = project[0]
             session = run["session"] + 1
             run.update(session=session, step=handoff["step"],
                        short_sessions=0 if handoff["approved"] else handoff["short_sessions"])
