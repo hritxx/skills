@@ -416,6 +416,20 @@ class Filing(unittest.TestCase):
         self.assertIn(self.root / "state", relay.file_doc(DOC, self.root, "").parents)
         self.assertEqual(list((self.root / "elsewhere").iterdir()), [])
 
+    def test_the_exclude_file_is_extended_once_and_never_through_a_link(self):
+        info = self.root / "info"
+        info.mkdir()
+        (info / "exclude").write_text("*.log")
+        relay.exclude_handoffs(self.root)
+        relay.exclude_handoffs(self.root)
+        self.assertEqual((info / "exclude").read_text(), "*.log\n.agents/handoffs/\n")
+        (info / "exclude").unlink()
+        (self.root / "other").write_text("")
+        (info / "exclude").symlink_to(self.root / "other")
+        with self.assertRaises(OSError):
+            relay.exclude_handoffs(self.root)
+        self.assertEqual((self.root / "other").read_text(), "")
+
     def test_a_linked_doc_is_not_read(self):
         (self.root / "secret").write_text("secret")
         (self.root / "handoff.md").symlink_to(self.root / "secret")
@@ -431,7 +445,12 @@ class Filing(unittest.TestCase):
             subprocess.run(["git", *command], check=True, capture_output=True)
         place = {"dir": repo, "worktree": True, "git": f"{repo}/.git"}
         self.assertEqual(relay.project_dir(place, tree), tree)
-        self.assertEqual(relay.project_dir(place, str(Path.home())), repo)
+        (Path(tree) / "src").mkdir()
+        self.assertEqual(relay.project_dir(place, f"{tree}/src"), tree)
+        self.assertEqual(relay.project_dir(place, str(self.root)), repo)
+        # A forged record in the repository does not make another folder one of its worktrees.
+        (Path(repo) / ".git/worktrees/tree/gitdir").write_text(f"{self.root}/.git\n")
+        self.assertEqual(relay.project_dir(place, str(self.root)), repo)
         self.assertEqual(relay.project_dir(dict(place, worktree=False), tree), repo)
 
 

@@ -513,14 +513,23 @@ def find_place(harness, args):
 
 
 def project_dir(place, reported):
-    """The reported directory counts only when it is a worktree of the repository we started in."""
+    """The root of the worktree the session reported, if it belongs to the repository we started in.
+
+    What decides is the `.git` file in that folder, which must point back to our repository. A
+    sandboxed agent can put one only where it can already write, so it gains nothing by lying."""
     if place["worktree"] and place["git"] and reported:
-        real = os.path.realpath(reported)
-        for line in git_output("--git-dir", place["git"], "worktree", "list", "--porcelain").splitlines():
-            if line.startswith("worktree "):
-                root = os.path.realpath(line[len("worktree "):])
-                if real == root or real.startswith(root + os.sep):
-                    return real
+        entries = os.path.join(os.path.realpath(place["git"]), "worktrees") + os.sep
+        real = Path(os.path.realpath(reported))
+        for root in [real, *real.parents]:
+            try:
+                fd = os.open(root / ".git", os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+                with open(fd, encoding="utf-8", errors="replace") as handle:
+                    pointer = handle.read(4096)
+            except OSError:   # none here, or a directory: a repository of its own
+                continue
+            if pointer.startswith("gitdir: ") and os.path.realpath(root / pointer[8:].strip()).startswith(entries):
+                return str(root)
+            break
     return place["dir"]
 
 
@@ -538,37 +547,63 @@ def file_doc(text, project, git_dir):
     title = re.search(r"^# Handoff: *(.+)$", text, flags=re.M)
     topic = "-".join(re.findall(r"[a-z0-9]+", title.group(1).lower())[:4]) if title else ""
     name = f"{time.strftime('%Y-%m-%d-%H%M%S')}-{(topic or 'relay')[:60]}"
-    agents = Path(project) / ".agents"
     try:
-        if agents.is_symlink() or (agents / "handoffs").is_symlink():
-            raise OSError(".agents/handoffs is a link")
-        target = write_new(agents / "handoffs", name, text)
+        target = write_new(project, [".agents", "handoffs"], name, text)
     except OSError:   # a read-only project must not lose the handoff
-        return write_new(STATE / "handoffs", name, text)
-    exclude = Path(git_dir) / "info" / "exclude"
-    if git_dir and not exclude.is_symlink() and not exclude.parent.is_symlink():
+        STATE.mkdir(parents=True, exist_ok=True)
+        return write_new(STATE, ["handoffs"], name, text)
+    if git_dir:
         try:
-            current = exclude.read_text() if exclude.exists() else ""
-            if ".agents/handoffs/" not in current.splitlines():
-                exclude.parent.mkdir(parents=True, exist_ok=True)
-                exclude.write_text(current + ("" if current.endswith("\n") or not current else "\n")
-                                   + ".agents/handoffs/\n")
+            exclude_handoffs(git_dir)
         except OSError:
             pass   # the doc then shows as untracked, which is harmless
     return target
 
 
-def write_new(folder, name, text):
-    """Write a file that did not exist: two relays may file docs in one project at once."""
-    folder.mkdir(parents=True, exist_ok=True)
-    for suffix in ["", *(f"-{n}" for n in range(2, 100))]:
+def open_folder(base, names):
+    """Open base/names..., creating what is missing. A link on the way is an error: checking
+    first and opening later would leave time to swap a folder for a link."""
+    fd = os.open(base, os.O_RDONLY | os.O_DIRECTORY)
+    for name in names:
         try:
-            with open(folder / f"{name}{suffix}.md", "x") as handle:
+            try:
+                os.mkdir(name, dir_fd=fd)
+            except FileExistsError:
+                pass
+            inner = os.open(name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=fd)
+        finally:
+            os.close(fd)
+        fd = inner
+    return fd
+
+
+def exclude_handoffs(git_dir):
+    folder = open_folder(git_dir, ["info"])
+    try:
+        fd = os.open("exclude", os.O_RDWR | os.O_CREAT | os.O_APPEND | os.O_NOFOLLOW, 0o644, dir_fd=folder)
+        with open(fd, "r+", encoding="utf-8", errors="surrogateescape") as handle:
+            current = handle.read()
+            if ".agents/handoffs/" not in current.splitlines():
+                handle.write(("" if current.endswith("\n") or not current else "\n") + ".agents/handoffs/\n")
+    finally:
+        os.close(folder)
+
+
+def write_new(base, names, name, text):
+    """Write a file that did not exist: two relays may file docs in one project at once."""
+    folder = open_folder(base, names)
+    try:
+        for suffix in ["", *(f"-{n}" for n in range(2, 100))]:
+            try:
+                fd = os.open(f"{name}{suffix}.md", os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o644, dir_fd=folder)
+            except FileExistsError:
+                continue
+            with open(fd, "w", encoding="utf-8") as handle:
                 handle.write(text)
-            return folder / f"{name}{suffix}.md"
-        except FileExistsError:
-            continue
-    raise OSError(f"no free file name for {name} in {folder}")
+            return Path(base).joinpath(*names, f"{name}{suffix}.md")
+    finally:
+        os.close(folder)
+    raise OSError(f"no free file name for {name} in {base}")
 
 
 def resume_prompt(doc, session):
@@ -733,7 +768,8 @@ def launch(harness, args):
                 return result[1]
             _, handoff, filed, project = result
             restore_terminal(saved)
-            cwd = project if moves else cwd
+            # Checked again: the folder could have been swapped for a link since it was accepted.
+            cwd = project if moves and os.path.realpath(project) == project else place["dir"] if moves else cwd
             session = run["session"] + 1
             run.update(session=session, step=handoff["step"],
                        short_sessions=0 if handoff["approved"] else handoff["short_sessions"])
