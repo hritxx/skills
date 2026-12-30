@@ -31,6 +31,8 @@ TRANSCRIPT_TAIL_LINES=500
 
 approve() { exit 0; }
 trap approve ERR
+# A session started with relay has its own hook, which asks for the handoff itself.
+[ -n "${RELAY_DIR:-}" ] && approve
 command -v jq >/dev/null 2>&1 || approve
 
 payload=$(cat 2>/dev/null || true)

@@ -11,6 +11,7 @@ HOOK="$(cd "$(dirname "$0")" && pwd)/handoff-gate.sh"
 WORK=$(mktemp -d)
 trap 'rm -rf "$WORK"' EXIT
 export CLAUDE_CONFIG_DIR="$WORK/config"
+unset RELAY_DIR
 
 failures=0
 pass() { printf 'ok   %s\n' "$1"; }
@@ -91,6 +92,11 @@ t="$WORK/synthetic.jsonl"; { user_line; assistant_line 350000; synthetic_line; }
 out=$(run_hook synthetic "$t")
 blocked "$out" && pass "synthetic zero-usage line does not hide a large context" \
   || fail "synthetic zero-usage line does not hide a large context" "out=$out"
+
+# --- relay asks for the handoff itself; two requests would conflict ---
+t="$WORK/relay.jsonl"; { user_line; assistant_line 350000; } > "$t"
+out=$(RELAY_DIR="$WORK" run_hook relay "$t")
+[ -z "$out" ] && pass "silent in a session started with relay" || fail "silent in a session started with relay" "out=$out"
 
 # --- a broken gate must never wedge a session ---
 out=$(run_hook missing "$WORK/does-not-exist.jsonl"); rc=$?

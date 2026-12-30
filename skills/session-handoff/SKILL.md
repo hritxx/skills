@@ -23,8 +23,11 @@ checked versus what is only believed.
    If this session already wrote a handoff doc, rewrite that file instead of adding a second.
 4. **Keep it out of version control.** In a git repo, add `.agents/handoffs/` to `.git/info/exclude`.
    Commit a handoff doc only if the user asks.
-5. **Tell the user** the path and the prompt that resumes from it:
+5. **Hand over.** If `$RELAY_DIR` is set, the session was started with `relay` and a fresh session takes
+   over by itself: follow [Handing over with relay](#handing-over-with-relay). Otherwise tell the user the
+   path and the prompt that resumes from it:
    `Read .agents/handoffs/<file> and continue from "Resume here".`
+   Mention once that starting the CLI as `relay <claude|codex|opencode|agy>` makes this step automatic.
 
 ## The doc
 
@@ -59,7 +62,8 @@ Facts that cost time to learn: approaches that failed and why, environment quirk
 wrong but are deliberate, anything destructive to avoid.
 
 ## Waiting on the user
-Questions asked and not yet answered; actions only the user can take.
+Questions asked and not yet answered; actions only the user can take. Start each item with `Blocking:`
+(no useful work can go on until the user acts) or `Can wait:` (there is other work to do meanwhile).
 
 ## Pointers
 Files, specs, runbooks, dashboards, memory entries, and the commands that show current state.
@@ -81,6 +85,26 @@ Background processes left running, and how to check or stop them.
   finishes in three minutes; past about 150 lines, cut narration, not facts.
 - **State, not story.** Record where things stand and why. The order in which the session discovered
   things belongs in the doc only when it is itself a gotcha.
+
+## Handing over with relay
+
+`relay` runs the CLI, watches the context size, and replaces a full session with a fresh one that starts
+from the doc. When its message says the limit is passed:
+
+1. Reach a safe point. Background commands and subagents end with the session: wait for them, stop them,
+   or detach what must survive and list it under Pointers.
+2. Write the doc to the path in the message, not to `.agents/handoffs/`. relay files it there; a sandbox
+   may stop you from doing so.
+3. Run the `relay next` command from the message as your last action, then end your turn. It checks the
+   doc and answers:
+   - `READY`: the fresh session starts when your turn ends.
+   - `PAUSED`: the user is needed, and this session stays open. Tell them exactly what for. After they
+     answer, update the doc and run the command again.
+   - an error: fix what it names and run it again.
+
+Mark an item `Blocking:` only when no useful work is left without the user. A wrong `Blocking:` stops the
+work until someone looks; a wrong `Can wait:` lets the next session act without a decision it needed.
+If all the work is finished, say so and stop. There is nothing to hand over.
 
 ## Resuming from a handoff
 
