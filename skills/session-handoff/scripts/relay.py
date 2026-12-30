@@ -22,6 +22,7 @@ import os
 import re
 import shutil
 import signal
+import stat
 import subprocess
 import sys
 import tempfile
@@ -35,10 +36,13 @@ WINDOW_SHARE = 0.7
 # After a pause, or a handoff the agent did not finish, ask again after this much growth.
 REFRESH_SHARE = 1 / 3
 WORKING_ROOM = 0.25
+MAX_DOC_CHARS = 1_000_000
 MAX_SESSIONS = 25
 SHORT_SESSION_SECONDS = 120
 SHORT_SESSIONS_IN_A_ROW = 3
 TRANSCRIPT_TAIL_BYTES = 4_000_000
+# Outside the folders a sandboxed agent can write to.
+STATE = Path.home() / ".local" / "state" / "relay"
 SECTIONS = ["Resume here", "Goal", "State", "Decisions", "Gotchas", "Waiting on the user", "Pointers"]
 
 
@@ -169,8 +173,9 @@ def take_option(args, name):
     return list(args), None
 
 
-def claude_options(args, folder):
-    """Add relay's hooks and notice for this launch only; keep what the user passed."""
+def claude_options(args, folder, private):
+    """Add relay's hooks and notice for this launch only; keep what the user passed.
+    The settings go in a file: they may hold secrets, and other users can read a command line."""
     args, value = take_option(args, "--settings")
     settings = {}
     if value:
@@ -180,15 +185,17 @@ def claude_options(args, folder):
     for event in ("SessionStart", "UserPromptSubmit", "PostToolUse", "Stop"):
         hooks.setdefault(event, []).append(
             {"hooks": [{"type": "command", "command": hook_command("claude"), "timeout": 20}]})
-    return ["--settings", json.dumps(settings), "--append-system-prompt",
+    path = Path(private) / "settings.json"
+    write_json(path, settings)
+    return ["--settings", str(path), "--append-system-prompt",
             "\n\n".join(filter(None, [extra, notice(folder)]))] + args
 
 
-def build_command(harness, args, prompt, env):
+def build_command(harness, args, prompt, env, private):
     """The command line for one session. `prompt` is None for the first, which gets the user's own."""
     if harness == "claude":
         # The prompt goes first: a flag that takes a list would swallow it at the end.
-        return ["claude"] + ([prompt] if prompt else []) + claude_options(args, env["RELAY_DIR"])
+        return ["claude"] + ([prompt] if prompt else []) + claude_options(args, env["RELAY_DIR"], private)
     # The other three default to a shared background server, which would run the hooks
     # without this session's environment.
     def alone(flag):
@@ -443,6 +450,8 @@ def next_session(args):
     if len(paths) != 1:
         sys.exit("usage: relay next <handoff doc> [--approved]")
     folder, doc = Path(folder), Path(paths[0]).absolute()
+    if os.path.realpath(doc) != os.path.realpath(folder / "handoff.md"):
+        sys.exit(f"relay: the doc must be at {folder / 'handoff.md'}. Move it there and run this again.")
     try:
         text = doc.read_text()
     except OSError as error:
@@ -470,7 +479,7 @@ def next_session(args):
         reason = f"{short} sessions in a row filled up within {run.get('short')} seconds"
     elif not approved and run.get("session", 1) >= run.get("max", MAX_SESSIONS):
         reason = f"this is session {run.get('session')}, the most relay runs without the user (RELAY_MAX_SESSIONS)"
-    write_json(folder / "handoff.json", {"status": "paused" if reason else "ready", "doc": str(doc), "step": step,
+    write_json(folder / "handoff.json", {"status": "paused" if reason else "ready", "step": step,
                                          "short_sessions": short, "reason": reason, "approved": approved})
     if reason:
         print(f"PAUSED: {reason}. This session stays open. Tell the user exactly what is needed, then end your "
@@ -482,20 +491,62 @@ def next_session(args):
 
 # --- the launcher ----------------------------------------------------------------------
 
-def file_doc(doc, project):
-    """Copy the doc into the project. The agent cannot always: Codex's sandbox blocks .agents/ and .git/."""
-    text = Path(doc).read_text()
+# The agent can write to the session folder, and in a sandbox it may write to little else.
+# relay is outside that sandbox, so it takes no path from there: it settles where the
+# project is before the first session starts, and reads the doc from one fixed name.
+
+def git_output(*args):
+    result = subprocess.run(["git", *args], capture_output=True, text=True)
+    return result.stdout.strip() if result.returncode == 0 else ""
+
+
+def find_place(harness, args):
+    """Where the sessions work: the directory, its repository, and if the CLI makes a worktree."""
+    directory = os.getcwd()
+    if harness == "codex":
+        for flag in ("-C", "--cd"):
+            directory = os.path.join(directory, take_option(args, flag)[1] or "")
+    directory = os.path.realpath(directory)
+    names = {a.partition("=")[0] for a in args}
+    return {"dir": directory, "worktree": bool(names & {"-w", "--worktree"}),
+            "git": git_output("-C", directory, "rev-parse", "--path-format=absolute", "--git-common-dir")}
+
+
+def project_dir(place, reported):
+    """The reported directory counts only when it is a worktree of the repository we started in."""
+    if place["worktree"] and place["git"] and reported:
+        real = os.path.realpath(reported)
+        for line in git_output("--git-dir", place["git"], "worktree", "list", "--porcelain").splitlines():
+            if line.startswith("worktree "):
+                root = os.path.realpath(line[len("worktree "):])
+                if real == root or real.startswith(root + os.sep):
+                    return real
+    return place["dir"]
+
+
+def read_doc(folder_fd):
+    """Read handoff.md without following a link out of the session folder."""
+    fd = os.open("handoff.md", os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=folder_fd)
+    with open(fd, encoding="utf-8", errors="replace") as handle:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            raise OSError("handoff.md is not a regular file")
+        return handle.read(MAX_DOC_CHARS)
+
+
+def file_doc(text, project, git_dir):
+    """Save the doc in the project. The agent cannot always: Codex's sandbox blocks .agents/ and .git/."""
     title = re.search(r"^# Handoff: *(.+)$", text, flags=re.M)
     topic = "-".join(re.findall(r"[a-z0-9]+", title.group(1).lower())[:4]) if title else ""
-    name = f"{time.strftime('%Y-%m-%d-%H%M%S')}-{topic or 'relay'}"
+    name = f"{time.strftime('%Y-%m-%d-%H%M%S')}-{(topic or 'relay')[:60]}"
+    agents = Path(project) / ".agents"
     try:
-        target = write_new(Path(project) / ".agents" / "handoffs", name, text)
+        if agents.is_symlink() or (agents / "handoffs").is_symlink():
+            raise OSError(".agents/handoffs is a link")
+        target = write_new(agents / "handoffs", name, text)
     except OSError:   # a read-only project must not lose the handoff
-        return write_new(Path.home() / ".local" / "state" / "relay" / "handoffs", name, text)
-    git = subprocess.run(["git", "-C", str(project), "rev-parse", "--path-format=absolute", "--git-path",
-                          "info/exclude"], capture_output=True, text=True)
-    if git.returncode == 0:
-        exclude = Path(git.stdout.strip())
+        return write_new(STATE / "handoffs", name, text)
+    exclude = Path(git_dir) / "info" / "exclude"
+    if git_dir and not exclude.is_symlink() and not exclude.parent.is_symlink():
         try:
             current = exclude.read_text() if exclude.exists() else ""
             if ".agents/handoffs/" not in current.splitlines():
@@ -588,8 +639,9 @@ def turn_is_over(folder, settle):
     return (folder / "handoff.json").exists()
 
 
-def run_session(command, env, cwd, folder, settle):
+def run_session(command, env, cwd, folder, settle, place):
     """Run one session. Returns ("exit", code) or ("next", handoff, filed doc, project)."""
+    folder_fd = os.open(folder, os.O_RDONLY | os.O_DIRECTORY)
     child = subprocess.Popen(command, env=env, cwd=cwd)
     pid, filed, filed_stamp, current = child.pid, None, None, None
 
@@ -617,11 +669,11 @@ def run_session(command, env, cwd, folder, settle):
             stamp = (folder / "handoff.json").stat().st_mtime_ns
         except (OSError, ValueError):   # none yet, or just cancelled
             continue
-        project = (read_json(folder / "session.json") or {}).get("cwd") or cwd
         if stamp != filed_stamp:
             filed_stamp, current = stamp, None
             try:
-                filed = current = file_doc(handoff["doc"], project)
+                project = project_dir(place, (read_json(folder / "session.json") or {}).get("cwd"))
+                filed = current = file_doc(read_doc(folder_fd), project, place["git"])
             except OSError as error:
                 notify(f"Could not save the handoff, so this session stays open: {error}")
             if handoff["status"] == "paused":
@@ -629,6 +681,7 @@ def run_session(command, env, cwd, folder, settle):
         if handoff["status"] == "ready" and current and turn_is_over(folder, settle):
             close_session(pid)
             child.returncode = 0
+            os.close(folder_fd)
             return "next", handoff, filed, project
 
 
@@ -651,7 +704,10 @@ def launch(harness, args):
         except (EOFError, KeyboardInterrupt):
             return 1
 
+    place = find_place(harness, args)
     base = Path(tempfile.mkdtemp(prefix="relay-"))
+    STATE.mkdir(parents=True, exist_ok=True)
+    private = tempfile.mkdtemp(prefix="run-", dir=STATE)
     saved = termios.tcgetattr(0)
     settle = float(env.get("RELAY_SETTLE_SECONDS") or 3)
     run = {"session": 1, "max": int(env.get("RELAY_MAX_SESSIONS") or MAX_SESSIONS), "short_sessions": 0,
@@ -667,8 +723,8 @@ def launch(harness, args):
             write_json(folder / "run.json", run)
             env.update(RELAY_DIR=str(folder), RELAY_HARNESS=harness)
             session_env = dict(env)
-            command = build_command(harness, args if prompt is None else kept, prompt, session_env)
-            result = run_session(command, session_env, cwd, folder, settle)
+            command = build_command(harness, args if prompt is None else kept, prompt, session_env, private)
+            result = run_session(command, session_env, cwd, folder, settle, place)
             filed = result[2] or filed
             if result[0] == "exit":
                 clean = result[1] == 0   # otherwise the CLI may not have reset the terminal
@@ -688,6 +744,7 @@ def launch(harness, args):
             sys.stdout.flush()
     finally:
         shutil.rmtree(base, ignore_errors=True)
+        shutil.rmtree(private, ignore_errors=True)
         if not clean:
             try:
                 restore_terminal(saved)

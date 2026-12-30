@@ -75,12 +75,15 @@ class Args(unittest.TestCase):
         self.assertFalse(relay.read_args("claude", ["--model", "opus"])[2])
 
     def test_a_flag_relay_adds_is_not_repeated(self):
-        self.assertEqual(relay.build_command("codex", ["--no-daemon"], None, {}), ["codex", "--no-daemon"])
+        self.assertEqual(relay.build_command("codex", ["--no-daemon"], None, {}, ""), ["codex", "--no-daemon"])
 
     def test_users_own_settings_and_hooks_survive(self):
         mine = {"model": "opus", "hooks": {"Stop": [{"hooks": [{"type": "command", "command": "mine"}]}]}}
-        args = relay.claude_options(["--settings", json.dumps(mine), "--append-system-prompt=Be brief", "--verbose"], "/r")
-        merged = json.loads(args[1])
+        private = tempfile.mkdtemp()
+        self.addCleanup(lambda: subprocess.run(["rm", "-r", private]))
+        args = relay.claude_options(["--settings", json.dumps(mine), "--append-system-prompt=Be brief", "--verbose"], "/r", private)
+        self.assertNotIn("mine", " ".join(args))   # other users can read a command line
+        merged = json.loads(Path(args[1]).read_text())
         self.assertEqual(merged["model"], "opus")
         self.assertEqual(len(merged["hooks"]["Stop"]), 2)
         self.assertTrue(args[3].startswith("Be brief\n\nThe user started this session with `relay`"))
@@ -265,6 +268,14 @@ class Next(unittest.TestCase):
     def test_blocking_line_without_a_bullet_pauses(self):
         self.assertEqual(self.run_next("Can wait: a colour\n**Blocking:** approve the deploy")[1]["status"], "paused")
 
+    def test_a_doc_anywhere_else_is_refused(self):
+        with tempfile.TemporaryDirectory() as name:
+            other = Path(name) / "other.md"
+            other.write_text(DOC.format(step=1, waiting="None."))
+            result = subprocess.run([sys.executable, str(SCRIPT), "next", str(other)], capture_output=True, text=True,
+                                    env=dict(os.environ, RELAY_DIR=name))
+            self.assertIn("must be at", result.stderr)
+
     def test_unlabelled_item_is_refused(self):
         self.assertIn("Not labelled", self.run_next("- approve the deploy")[0].stderr)
 
@@ -292,7 +303,7 @@ args = sys.argv[1:]
 with open(os.environ["FAKE_LOG"], "a") as log: log.write(json.dumps({"args": args, "cwd": os.getcwd()}) + "\\n")
 session = sum(1 for _ in open(os.environ["FAKE_LOG"]))
 tty.setraw(0); sys.stdout.write("\\x1b[?1049h\\x1b[?25l"); sys.stdout.flush()
-hooks = json.loads(args[args.index("--settings") + 1])["hooks"]
+hooks = json.load(open(args[args.index("--settings") + 1]))["hooks"]
 transcript = os.environ["FAKE_LOG"] + f".{session}.jsonl"
 def fire(event, tokens, **more):
     with open(transcript, "a") as t: t.write(json.dumps({"type": "assistant", "message": {"usage": {"input_tokens": tokens}}}) + "\\n")
@@ -324,7 +335,7 @@ class EndToEnd(unittest.TestCase):
         fake.write_text(FAKE_CLAUDE % sys.executable)
         fake.chmod(0o755)
         env = {k: v for k, v in os.environ.items() if not k.startswith(("RELAY_", "HANDOFF_"))}
-        env.update(PATH=f"{root / 'bin'}:{env['PATH']}", FAKE_LOG=str(root / "log"), FAKE_SESSIONS=str(sessions),
+        env.update(HOME=str(root), PATH=f"{root / 'bin'}:{env['PATH']}", FAKE_LOG=str(root / "log"), FAKE_SESSIONS=str(sessions),
                    FAKE_DOC=DOC.format(step="STEP", waiting=waiting), RELAY_SETTLE_SECONDS="0.3", RELAY_SHORT_SECONDS="0")
         # A pause would post a real desktop notification.
         for name in ("osascript", "notify-send"):
@@ -362,6 +373,7 @@ class EndToEnd(unittest.TestCase):
             self.assertNotIn("build the parser", run["args"])
             self.assertEqual(run["args"][-2:], ["--model", "opus"])
         self.assertTrue(restored)
+        self.assertEqual(list((project.parent / ".local/state/relay").glob("run-*")), [])
         status = subprocess.run(["git", "-C", str(project), "status", "--porcelain"], capture_output=True, text=True)
         self.assertEqual(status.stdout, "")
 
@@ -382,18 +394,45 @@ class Filing(unittest.TestCase):
     def setUp(self):
         self.root = Path(tempfile.mkdtemp())
         self.addCleanup(lambda: subprocess.run(["rm", "-r", str(self.root)]))
-        (self.root / "doc.md").write_text(DOC)
 
     def test_two_docs_in_one_second_get_two_files(self):
-        paths = {relay.file_doc(self.root / "doc.md", self.root) for _ in range(3)}
+        paths = {relay.file_doc(DOC, self.root, "") for _ in range(3)}
         self.assertEqual(len(paths), 3)
 
     def test_read_only_project_files_the_doc_in_the_home_folder(self):
         project = self.root / "locked"
         project.mkdir(mode=0o500)
-        home, os.environ["HOME"] = os.environ["HOME"], str(self.root)
-        self.addCleanup(os.environ.__setitem__, "HOME", home)
-        self.assertIn(self.root / ".local", relay.file_doc(self.root / "doc.md", project).parents)
+        self.use_state_folder()
+        self.assertIn(self.root / "state", relay.file_doc(DOC, project, "").parents)
+
+    def use_state_folder(self):
+        original, relay.STATE = relay.STATE, self.root / "state"
+        self.addCleanup(setattr, relay, "STATE", original)
+
+    def test_a_linked_handoff_folder_is_not_followed(self):
+        self.use_state_folder()
+        (self.root / "elsewhere").mkdir()
+        (self.root / ".agents").symlink_to(self.root / "elsewhere")
+        self.assertIn(self.root / "state", relay.file_doc(DOC, self.root, "").parents)
+        self.assertEqual(list((self.root / "elsewhere").iterdir()), [])
+
+    def test_a_linked_doc_is_not_read(self):
+        (self.root / "secret").write_text("secret")
+        (self.root / "handoff.md").symlink_to(self.root / "secret")
+        fd = os.open(self.root, os.O_RDONLY)
+        self.addCleanup(os.close, fd)
+        with self.assertRaises(OSError):
+            relay.read_doc(fd)
+
+    def test_only_a_worktree_of_the_same_repository_can_move_the_next_session(self):
+        repo, tree = os.path.realpath(self.root / "repo"), os.path.realpath(self.root / "tree")
+        for command in (["init", "-q", repo], ["-C", repo, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q",
+                        "--allow-empty", "-m", "x"], ["-C", repo, "worktree", "add", "-q", tree]):
+            subprocess.run(["git", *command], check=True, capture_output=True)
+        place = {"dir": repo, "worktree": True, "git": f"{repo}/.git"}
+        self.assertEqual(relay.project_dir(place, tree), tree)
+        self.assertEqual(relay.project_dir(place, str(Path.home())), repo)
+        self.assertEqual(relay.project_dir(dict(place, worktree=False), tree), repo)
 
 
 class Setup(unittest.TestCase):
